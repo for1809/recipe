@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}📁 {{ folder.name }} - 우리집 레시피{% endblock %}
+
+{% block content %}
+<section>
+  <div class="channel-header">
+    <h1>📁 {{ folder.name }}</h1>
+    {% if not is_unfiled %}
+      <a href="{{ url_for('folders_page') }}" class="btn btn-link">폴더 관리 →</a>
+    {% endif %}
+  </div>
+
+  {% if not recipes %}
+    <p class="empty">
+      {% if is_unfiled %}
+        모든 레시피가 폴더에 정리되어 있어요.
+      {% else %}
+        이 폴더에 아직 레시피가 없어요.
+        레시피 페이지에서 "폴더로 이동"으로 옮길 수 있습니다.
+      {% endif %}
+    </p>
+  {% else %}
+    <div class="cards">
+      {% for r in recipes %}
+        <a class="card recipe-card" href="{{ url_for('recipe', recipe_id=r.id) }}">
+          {% if r.thumbnail_url %}
+            <img src="{{ r.thumbnail_url }}" alt="" loading="lazy">
+          {% endif %}
+          <div class="recipe-title">{{ r.title or r.video_title }}</div>
+          <div class="recipe-meta">
+            <span>{{ r.channel_name }}</span>
+            {% if r.total_time_minutes %}<span>· {{ r.total_time_minutes|minutes }}</span>{% endif %}
+            {% if r.servings %}<span>· {{ r.servings }}</span>{% endif %}
+          </div>
+        </a>
+      {% endfor %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}{{ recipe.title or recipe.video_title }} - 우리집 레시피{% endblock %}
+
+{% block content %}
+<article class="recipe-detail">
+  <div class="recipe-header">
+    <h1>{{ recipe.title or recipe.video_title }}</h1>
+    <div class="recipe-meta-row">
+      <a href="{{ url_for('channel', channel_pk=recipe.channel_pk) }}">{{ recipe.channel_name }}</a>
+      {% if recipe.servings %} · <span>{{ recipe.servings }}</span>{% endif %}
+      {% if recipe.total_time_minutes %} · <span>{{ recipe.total_time_minutes|minutes }}</span>{% endif %}
+    </div>
+    <div class="recipe-actions no-print">
+      <a class="btn btn-primary" href="{{ url_for('edit_recipe', recipe_id=recipe.id) }}">✎ 수정하기</a>
+      <form method="post" action="{{ url_for('set_recipe_folder', recipe_id=recipe.id) }}" class="folder-quickmove">
+        <label>📁
+          <select name="folder_id" onchange="this.form.submit()">
+            <option value="" {% if not recipe.folder_id %}selected{% endif %}>(미분류)</option>
+            {% for f in g_folders if g_folders is defined %}
+              <option value="{{ f.id }}" {% if recipe.folder_id == f.id %}selected{% endif %}>{{ f.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </form>
+      <button class="btn" onclick="window.print()">🖨️ 인쇄</button>
+      <a class="btn btn-link" href="{{ recipe.video_url }}" target="_blank" rel="noopener">▶ 원본 영상</a>
+    </div>
+  </div>
+
+  {% if recipe.summary %}
+    <p class="summary">{{ recipe.summary }}</p>
+  {% endif %}
+
+  {% set embed = recipe.video_url|youtube_embed %}
+  {% if embed %}
+    <div class="video-wrap no-print">
+      <iframe src="{{ embed }}" allow="autoplay; encrypted-media; picture-in-picture"
+              referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+    </div>
+  {% endif %}
+
+  <section class="ingredients">
+    <h2>재료</h2>
+    {% if not ingredients %}
+      <p class="empty">재료가 비어있어요. 수정 버튼을 눌러서 채워주세요.</p>
+    {% else %}
+      <ul class="ingredient-list">
+        {% for ing in ingredients %}
+          {% set is_long = (ing.amount and ing.amount|length > 18) or (ing.name|length > 14) %}
+          <li{% if is_long %} class="long-amount"{% endif %}>
+            <span class="ing-name">{{ ing.name }}{% if ing.category == 'seasoning' %} <span class="badge">양념</span>{% elif ing.category == 'garnish' %} <span class="badge">고명</span>{% endif %}</span>
+            {% if ing.amount %}<span class="ing-amount">{{ ing.amount }}</span>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  </section>
+
+  <section class="steps">
+    <h2>만드는 법</h2>
+    {% if not steps %}
+      <p class="empty">조리 단계가 비어있어요.</p>
+    {% else %}
+      <ol class="step-list">
+        {% for s in steps %}
+          <li>
+            <div class="step-text">{{ s.description }}</div>
+            {% if s.timestamp %}
+              <a class="timestamp no-print" href="{{ recipe.video_url }}&t={{ s.timestamp.replace(':', 'm') }}s" target="_blank" rel="noopener">▶ {{ s.timestamp }}</a>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ol>
+    {% endif %}
+  </section>
+
+  {% if tips %}
+    <section class="tips">
+      <h2>유튜버 팁</h2>
+      <ul>
+        {% for t in tips %}<li>{{ t.content }}</li>{% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  <form class="delete-form no-print" method="post" action="{{ url_for('delete_recipe', recipe_id=recipe.id) }}"
+        onsubmit="return confirm('정말 이 레시피를 삭제할까요?');">
+    <button type="submit" class="btn btn-danger">레시피 삭제</button>
+  </form>
+</article>
+{% endblock %}

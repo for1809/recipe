@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}레시피 추가 - 우리집 레시피{% endblock %}
+
+{% block content %}
+<section class="add-section">
+  <h1>레시피 추가</h1>
+
+  <form method="post" action="{{ url_for('add_source') }}" class="add-form">
+    <input type="url" name="url" required autofocus
+           placeholder="YouTube URL — 영상 / 채널 / 재생목록 모두 가능"
+           value="{{ request.form.get('url', '') }}">
+    <button type="submit" class="btn btn-primary">추가</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}우리집 레시피{% endblock %}
+
+{% block content %}
+<section class="folders-grid">
+  <div class="section-header">
+    <h2>폴더별 보기</h2>
+    <a href="{{ url_for('folders_page') }}" class="btn btn-link">폴더 관리 →</a>
+  </div>
+  {% if not folders and unfiled_count == 0 %}
+    <p class="empty">
+      폴더로 정리해두면 찾기 편해요. <a href="{{ url_for('folders_page') }}">폴더 만들기</a>에서 시작하세요.
+    </p>
+  {% else %}
+    <div class="cards">
+      {% for f in folders %}
+        <a class="card folder-card" href="{{ url_for('folder_view', folder_id=f.id) }}">
+          <div class="folder-name">📁 {{ f.name }}</div>
+          <div class="folder-count">{{ f.recipe_count }}개</div>
+        </a>
+      {% endfor %}
+      {% if unfiled_count > 0 %}
+        <a class="card folder-card folder-unfiled" href="{{ url_for('folder_unfiled') }}">
+          <div class="folder-name">🗂 미분류</div>
+          <div class="folder-count">{{ unfiled_count }}개</div>
+        </a>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+
+<section class="channels-grid">
+  <h2>채널별 보기</h2>
+  {% if not channels %}
+    <p class="empty">
+      등록된 채널이 없어요. 우상단 <a href="{{ url_for('add_source') }}">+ 추가</a>에서 등록하세요.
+    </p>
+  {% else %}
+    <div class="cards">
+      {% for c in channels %}
+        <a class="card channel-card" href="{{ url_for('channel', channel_pk=c.id) }}">
+          <div class="channel-name">{{ c.name }}</div>
+          <div class="channel-meta">
+            {% if c.kind == 'playlist' %}<span class="kind-badge">재생목록</span>{% endif %}
+            레시피 {{ c.recipe_count }}개
+          </div>
+        </a>
+      {% endfor %}
+    </div>
+  {% endif %}
+</section>
+
+<section class="recent">
+  <h2>최근 추가된 레시피</h2>
+  {% if not recent %}
+    <p class="empty">아직 정리된 레시피가 없어요.<br>
+      <code>python ingest.py</code>로 영상을 분석하세요.</p>
+  {% else %}
+    <div class="cards">
+      {% for r in recent %}
+        <a class="card recipe-card" href="{{ url_for('recipe', recipe_id=r.id) }}">
+          {% if r.thumbnail_url %}
+            <img src="{{ r.thumbnail_url }}" alt="" loading="lazy">
+          {% endif %}
+          <div class="recipe-title">{{ r.title or r.video_title }}</div>
+          <div class="recipe-meta">
+            <span>{{ r.channel_name }}</span>
+            {% if r.total_time_minutes %}<span>· {{ r.total_time_minutes|minutes }}</span>{% endif %}
+            {% if r.servings %}<span>· {{ r.servings }}</span>{% endif %}
+          </div>
+        </a>
+      {% endfor %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,13 @@
+.env
+data/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.vscode/
+.idea/
+*.db
+*.db-journal
+
+# Claude Code installer that landed in this folder — not part of the project
+install.cmd

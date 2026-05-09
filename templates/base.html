@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}우리집 레시피{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <a href="{{ url_for('index') }}" class="logo">🍳 우리집 레시피</a>
+    <nav class="nav-channels">
+      {% if g_folders is defined and g_folders %}
+        {% for f in g_folders %}
+          <a href="{{ url_for('folder_view', folder_id=f.id) }}" class="nav-folder">📁 {{ f.name }}</a>
+        {% endfor %}
+        <span class="nav-sep"></span>
+      {% endif %}
+      {% for c in g_channels if g_channels is defined %}
+        <a href="{{ url_for('channel', channel_pk=c.id) }}">{{ c.name }}</a>
+      {% endfor %}
+    </nav>
+    <a href="{{ url_for('ingest_page') }}" class="topbar-link">분석</a>
+    <a href="{{ url_for('add_source') }}" class="topbar-add">+ 추가</a>
+  </header>
+
+  {% with messages = get_flashed_messages() %}
+    {% if messages %}
+      <div class="flash">{% for m in messages %}{{ m }}{% endfor %}</div>
+    {% endif %}
+  {% endwith %}
+
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="footer">
+    <small>레시피는 영상에서 자동 추출된 내용이라 실제와 다를 수 있어요. 수정 버튼을 눌러서 직접 고칠 수 있습니다.</small>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}{{ channel.name }} - 우리집 레시피{% endblock %}
+
+{% block content %}
+<section>
+  <div class="channel-header">
+    <h1>
+      {{ channel.name }}
+      {% if channel.kind == 'playlist' %}<span class="kind-badge">재생목록</span>{% endif %}
+    </h1>
+    <a href="{{ channel.url }}" target="_blank" rel="noopener" class="btn btn-link">
+      YouTube{% if channel.kind == 'playlist' %} 재생목록{% else %} 채널{% endif %} 열기 →
+    </a>
+  </div>
+
+  {% if not recipes %}
+    <p class="empty">이 채널에서 정리된 레시피가 아직 없어요.</p>
+  {% else %}
+    <div class="cards">
+      {% for r in recipes %}
+        <a class="card recipe-card" href="{{ url_for('recipe', recipe_id=r.id) }}">
+          {% if r.thumbnail_url %}
+            <img src="{{ r.thumbnail_url }}" alt="" loading="lazy">
+          {% endif %}
+          <div class="recipe-title">{{ r.title or r.video_title }}</div>
+          <div class="recipe-meta">
+            {% if r.total_time_minutes %}<span>{{ r.total_time_minutes|minutes }}</span>{% endif %}
+            {% if r.servings %}<span>· {{ r.servings }}</span>{% endif %}
+          </div>
+        </a>
+      {% endfor %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

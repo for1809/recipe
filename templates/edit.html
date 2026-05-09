@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}수정: {{ recipe.title or recipe.video_title }}{% endblock %}
+
+{% block content %}
+<form class="edit-form" method="post" action="{{ url_for('edit_recipe', recipe_id=recipe.id) }}">
+  <div class="recipe-header">
+    <h1>레시피 수정</h1>
+    <div class="recipe-meta-row">
+      <span>{{ recipe.channel_name }}</span> ·
+      <a href="{{ recipe.video_url }}" target="_blank" rel="noopener">원본 영상</a>
+    </div>
+  </div>
+
+  <fieldset>
+    <legend>기본 정보</legend>
+
+    <label>요리 이름
+      <input type="text" name="title" value="{{ recipe.title or '' }}" required>
+    </label>
+
+    <div class="row">
+      <label>인분
+        <input type="text" name="servings" value="{{ recipe.servings or '' }}" placeholder="예: 2인분">
+      </label>
+      <label>총 조리시간 (분)
+        <input type="number" name="total_time_minutes" value="{{ recipe.total_time_minutes or '' }}" min="0" placeholder="예: 30">
+      </label>
+      <label>폴더
+        <select name="folder_id">
+          <option value="" {% if not recipe.folder_id %}selected{% endif %}>(미분류)</option>
+          {% for f in g_folders if g_folders is defined %}
+            <option value="{{ f.id }}" {% if recipe.folder_id == f.id %}selected{% endif %}>{{ f.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+
+    <label>한 줄 소개
+      <textarea name="summary" rows="2" placeholder="이 요리에 대한 간단한 소개">{{ recipe.summary or '' }}</textarea>
+    </label>
+  </fieldset>
+
+  <fieldset>
+    <legend>재료</legend>
+    <div id="ingredients-list">
+      {% for ing in ingredients %}
+        <div class="row ing-row">
+          <input type="text" name="ing_name" value="{{ ing.name }}" placeholder="재료명">
+          <input type="text" name="ing_amount" value="{{ ing.amount or '' }}" placeholder="분량">
+          <select name="ing_category">
+            <option value="" {% if not ing.category %}selected{% endif %}>일반</option>
+            <option value="main" {% if ing.category == 'main' %}selected{% endif %}>주재료</option>
+            <option value="seasoning" {% if ing.category == 'seasoning' %}selected{% endif %}>양념</option>
+            <option value="garnish" {% if ing.category == 'garnish' %}selected{% endif %}>고명</option>
+          </select>
+          <button type="button" class="btn-icon" onclick="this.parentElement.remove()">✕</button>
+        </div>
+      {% endfor %}
+    </div>
+    <button type="button" class="btn btn-link" onclick="addIngredient()">+ 재료 추가</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>만드는 법</legend>
+    <div id="steps-list">
+      {% for s in steps %}
+        <div class="row step-row">
+          <textarea name="step_description" rows="2" placeholder="조리 단계 설명">{{ s.description }}</textarea>
+          <input type="text" name="step_timestamp" value="{{ s.timestamp or '' }}" placeholder="MM:SS">
+          <button type="button" class="btn-icon" onclick="this.parentElement.remove()">✕</button>
+        </div>
+      {% endfor %}
+    </div>
+    <button type="button" class="btn btn-link" onclick="addStep()">+ 단계 추가</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>팁</legend>
+    <div id="tips-list">
+      {% for t in tips %}
+        <div class="row tip-row">
+          <input type="text" name="tip" value="{{ t.content }}">
+          <button type="button" class="btn-icon" onclick="this.parentElement.remove()">✕</button>
+        </div>
+      {% endfor %}
+    </div>
+    <button type="button" class="btn btn-link" onclick="addTip()">+ 팁 추가</button>
+  </fieldset>
+
+  <div class="form-actions">
+    <a href="{{ url_for('recipe', recipe_id=recipe.id) }}" class="btn">취소</a>
+    <button type="submit" class="btn btn-primary">저장</button>
+  </div>
+</form>
+
+<script>
+function addIngredient() {
+  const div = document.createElement('div');
+  div.className = 'row ing-row';
+  div.innerHTML = `
+    <input type="text" name="ing_name" placeholder="재료명">
+    <input type="text" name="ing_amount" placeholder="분량">
+    <select name="ing_category">
+      <option value="">일반</option>
+      <option value="main">주재료</option>
+      <option value="seasoning">양념</option>
+      <option value="garnish">고명</option>
+    </select>
+    <button type="button" class="btn-icon" onclick="this.parentElement.remove()">✕</button>
+  `;
+  document.getElementById('ingredients-list').appendChild(div);
+}
+function addStep() {
+  const div = document.createElement('div');
+  div.className = 'row step-row';
+  div.innerHTML = `
+    <textarea name="step_description" rows="2" placeholder="조리 단계 설명"></textarea>
+    <input type="text" name="step_timestamp" placeholder="MM:SS">
+    <button type="button" class="btn-icon" onclick="this.parentElement.remove()">✕</button>
+  `;
+  document.getElementById('steps-list').appendChild(div);
+}
+function addTip() {
+  const div = document.createElement('div');
+  div.className = 'row tip-row';
+  div.innerHTML = `
+    <input type="text" name="tip">
+    <button type="button" class="btn-icon" onclick="this.parentElement.remove()">✕</button>
+  `;
+  document.getElementById('tips-list').appendChild(div);
+}
+</script>
+{% endblock %}

@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}레시피 분석 - 우리집 레시피{% endblock %}
+
+{% block content %}
+<section class="ingest-page">
+  <h1>레시피 분석</h1>
+
+  <div class="ingest-counts">
+    <div><strong>대기:</strong> <span id="pending-count">{{ pending|length }}</span>개</div>
+    <div><strong>실패:</strong> {{ failed|length }}개</div>
+  </div>
+
+  <div class="ingest-actions">
+    <button id="start-btn" class="btn btn-primary" onclick="toggleIngest()">▶ 자동 분석 시작</button>
+    <button id="one-btn" class="btn" onclick="runOne()">1개만 분석</button>
+    {% if failed %}
+      <form method="post" action="{{ url_for('ingest_retry_failed') }}" class="inline-form"
+            onsubmit="return confirm('실패한 {{ failed|length }}개를 대기열로 되돌릴까요?');">
+        <button type="submit" class="btn">실패 {{ failed|length }}개 재시도</button>
+      </form>
+    {% endif %}
+  </div>
+
+  <div id="ingest-log" class="ingest-log"></div>
+
+  {% if pending %}
+    <h2>대기중 영상</h2>
+    <ul class="pending-list">
+      {% for p in pending %}
+        <li id="pending-{{ p.id }}">
+          <span class="pending-title">{{ p.video_title }}</span>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="empty">대기중 영상이 없습니다. 새 영상을 추가하려면 우상단 <a href="{{ url_for('add_source') }}">+ 추가</a>로 가세요.</p>
+  {% endif %}
+
+  {% if failed %}
+    <h2>실패한 영상</h2>
+    <ul class="failed-list">
+      {% for f in failed %}
+        <li>
+          <span class="pending-title">{{ f.video_title }}</span>
+          <small class="failed-reason">{{ f.error_message or '(원인 불명)' }}</small>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+</section>
+
+<script>
+let running = false;
+
+async function runOne() {
+  const log = document.getElementById('ingest-log');
+  const entry = document.createElement('div');
+  entry.className = 'log-entry log-pending';
+  entry.textContent = '⏳ 분석 중...';
+  log.prepend(entry);
+
+  try {
+    const res = await fetch("{{ url_for('ingest_run_one') }}", {method: 'POST'});
+    const data = await res.json();
+
+    if (data.status === 'empty') {
+      entry.className = 'log-entry log-empty';
+      entry.textContent = '✓ 모든 영상 분석 완료';
+      stopIngest();
+      return null;
+    }
+    if (data.status === 'done') {
+      entry.className = 'log-entry log-success';
+      entry.innerHTML = `✓ ${escapeHtml(data.title)} <a href="/recipe/${data.id}">보기</a>`;
+      removePending(data.id);
+    } else if (data.status === 'not_recipe') {
+      entry.className = 'log-entry log-skip';
+      entry.textContent = `⊘ ${data.title} (레시피 영상 아님)`;
+      removePending(data.id);
+    } else {
+      entry.className = 'log-entry log-error';
+      entry.textContent = `✗ ${data.title} — ${data.message || '오류'}`;
+      removePending(data.id);
+    }
+    return data;
+  } catch (err) {
+    entry.className = 'log-entry log-error';
+    entry.textContent = '✗ 통신 오류: ' + err.message;
+    return null;
+  }
+}
+
+async function toggleIngest() {
+  if (running) {
+    stopIngest();
+  } else {
+    startIngest();
+  }
+}
+
+function startIngest() {
+  running = true;
+  document.getElementById('start-btn').textContent = '⏸ 일시정지';
+  loop();
+}
+
+function stopIngest() {
+  running = false;
+  document.getElementById('start-btn').textContent = '▶ 자동 분석 시작';
+}
+
+async function loop() {
+  while (running) {
+    const data = await runOne();
+    if (!data || data.status === 'empty') break;
+    // 짧은 대기 — Gemini 분당 토큰 한도 회피
+    await new Promise(r => setTimeout(r, 15000));
+  }
+  stopIngest();
+}
+
+function removePending(id) {
+  const el = document.getElementById('pending-' + id);
+  if (el) el.remove();
+  const counter = document.getElementById('pending-count');
+  if (counter) counter.textContent = Math.max(0, parseInt(counter.textContent) - 1);
+}
+
+function escapeHtml(s) {
+  return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+</script>
+{% endblock %}

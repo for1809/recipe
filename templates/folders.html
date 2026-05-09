@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}폴더 - 우리집 레시피{% endblock %}
+
+{% block content %}
+<section class="folders-page">
+  <h1>폴더 관리</h1>
+
+  <form method="post" action="{{ url_for('folders_page') }}" class="folder-create-form">
+    <input type="hidden" name="action" value="create">
+    <input type="text" name="name" placeholder="새 폴더 이름 (예: 찌개, 반찬, 특별한 날)" required>
+    <button type="submit" class="btn btn-primary">+ 추가</button>
+  </form>
+
+  {% if not folders %}
+    <p class="empty">아직 폴더가 없습니다. 위 입력창에서 만들어보세요.</p>
+  {% else %}
+    <div class="folder-list">
+      {% for f in folders %}
+        <div class="folder-row">
+          <a href="{{ url_for('folder_view', folder_id=f.id) }}" class="folder-link">
+            📁 <strong>{{ f.name }}</strong>
+            <span class="folder-count">{{ f.recipe_count }}개</span>
+          </a>
+          <form method="post" action="{{ url_for('folders_page') }}" class="inline-form">
+            <input type="hidden" name="action" value="rename">
+            <input type="hidden" name="folder_id" value="{{ f.id }}">
+            <input type="text" name="name" value="{{ f.name }}" placeholder="이름 바꾸기">
+            <button type="submit" class="btn">이름 변경</button>
+          </form>
+          <form method="post" action="{{ url_for('folders_page') }}" class="inline-form"
+                onsubmit="return confirm('정말 이 폴더를 삭제할까요? (안의 레시피는 미분류로 이동됩니다.)');">
+            <input type="hidden" name="action" value="delete">
+            <input type="hidden" name="folder_id" value="{{ f.id }}">
+            <button type="submit" class="btn btn-danger">삭제</button>
+          </form>
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

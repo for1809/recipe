@@ -1,0 +1,322 @@
+"""YouTube channel resolution and video discovery.
+
+We avoid the YouTube Data API entirely:
+  - Channel ID is extracted by fetching the channel page once.
+  - Recent videos are listed via yt-dlp (reliable across YouTube's frequent
+    HTML/RSS changes).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from urllib.parse import urlparse
+
+import requests
+from yt_dlp import YoutubeDL
+from yt_dlp.utils import DownloadError
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
+# YouTube renames these keys occasionally — try them all.
+CHANNEL_ID_PATTERNS = [
+    re.compile(r'"channelId":"(UC[\w-]{20,24})"'),
+    re.compile(r'"externalId":"(UC[\w-]{20,24})"'),
+    re.compile(r'"externalChannelId":"(UC[\w-]{20,24})"'),
+    re.compile(r'"browseId":"(UC[\w-]{20,24})"'),
+    re.compile(r'<meta itemprop="identifier" content="(UC[\w-]{20,24})"'),
+    re.compile(r'<meta itemprop="channelId" content="(UC[\w-]{20,24})"'),
+    re.compile(r'/channel/(UC[\w-]{20,24})'),
+]
+CHANNEL_NAME_PATTERNS = [
+    re.compile(r'<meta property="og:title" content="([^"]+)"', re.IGNORECASE),
+    re.compile(r'<meta name="title" content="([^"]+)"', re.IGNORECASE),
+    re.compile(r'<meta itemprop="name" content="([^"]+)"', re.IGNORECASE),
+    re.compile(r'<title>([^<]+?)(?:\s+-\s+YouTube)?</title>', re.IGNORECASE),
+]
+HANDLE_RE = re.compile(r'"canonicalBaseUrl":"/(@[\w._-]+)"')
+
+
+@dataclass
+class ResolvedChannel:
+    """Either a YouTube channel or a playlist that we'll treat like a 'source'."""
+    channel_id: str           # UC… for channels, PL…/OL… for playlists
+    name: str
+    handle: str | None
+    url: str
+    kind: str = "channel"     # 'channel' | 'playlist'
+
+
+@dataclass
+class FeedVideo:
+    video_id: str
+    title: str
+    url: str
+    published: str | None   # ISO8601
+    thumbnail: str | None
+
+
+def resolve_channel(input_str: str) -> ResolvedChannel:
+    """Accepts a channel URL, @handle, UC channel id, playlist URL, or PL playlist id."""
+    s = input_str.strip()
+
+    if _looks_like_playlist(s):
+        return _resolve_playlist(s)
+
+    if re.fullmatch(r"UC[\w-]{20,24}", s):
+        return _fetch_channel_meta(f"https://www.youtube.com/channel/{s}")
+
+    if s.startswith("@"):
+        return _fetch_channel_meta(f"https://www.youtube.com/{s}")
+
+    parsed = urlparse(s if "://" in s else f"https://{s}")
+    if not parsed.netloc:
+        raise ValueError(f"Cannot parse channel input: {input_str!r}")
+
+    return _fetch_channel_meta(parsed.geturl())
+
+
+def _looks_like_playlist(s: str) -> bool:
+    if "list=" in s and "watch?v=" not in s:  # pure playlist URL, not a video w/ list
+        return True
+    if "/playlist" in s:
+        return True
+    if re.fullmatch(r"(?:PL|OL|FL|UU|RD|LL)[\w-]+", s):
+        return True
+    return False
+
+
+def _extract_playlist_id(s: str) -> str:
+    if re.fullmatch(r"(?:PL|OL|FL|UU|RD|LL)[\w-]+", s):
+        return s
+    m = re.search(r"[?&]list=([\w-]+)", s)
+    if m:
+        return m.group(1)
+    raise ValueError(f"Could not extract playlist id from: {s!r}")
+
+
+def _resolve_playlist(input_str: str) -> ResolvedChannel:
+    playlist_id = _extract_playlist_id(input_str)
+    url = f"https://www.youtube.com/playlist?list={playlist_id}"
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "playlistend": 1,            # we only need metadata at this stage
+        "ignoreerrors": True,
+        "extractor_args": {"youtube": {"lang": ["ko"]}},
+        "http_headers": {"Accept-Language": "ko-KR,ko;q=0.9"},
+    }
+    try:
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except DownloadError as e:
+        raise RuntimeError(f"yt-dlp가 재생목록을 가져오지 못했습니다: {e}") from e
+
+    if not info:
+        raise RuntimeError(f"재생목록 정보가 비어 있습니다: {url}")
+
+    title = info.get("title") or playlist_id
+
+    return ResolvedChannel(
+        channel_id=playlist_id,
+        name=title,
+        handle=None,
+        url=url,
+        kind="playlist",
+    )
+
+
+def _fetch_channel_meta(url: str) -> ResolvedChannel:
+    resp = requests.get(
+        url,
+        headers={"User-Agent": USER_AGENT, "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8"},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    html = resp.text
+
+    channel_id = None
+    for pat in CHANNEL_ID_PATTERNS:
+        m = pat.search(html)
+        if m:
+            channel_id = m.group(1)
+            break
+    if not channel_id:
+        raise RuntimeError(f"Could not find channelId on page: {url}")
+
+    name = channel_id
+    for pat in CHANNEL_NAME_PATTERNS:
+        m = pat.search(html)
+        if m:
+            name = m.group(1).strip()
+            break
+
+    handle_match = HANDLE_RE.search(html)
+    handle = handle_match.group(1) if handle_match else None
+
+    canonical = f"https://www.youtube.com/{handle}" if handle else f"https://www.youtube.com/channel/{channel_id}"
+    return ResolvedChannel(channel_id=channel_id, name=name, handle=handle, url=canonical)
+
+
+def fetch_recent_videos(
+    channel_id: str,
+    max_count: int = 30,
+    korean_only: bool = True,
+    kind: str = "channel",
+) -> list[FeedVideo]:
+    """Returns the most recent videos for a channel or playlist using yt-dlp.
+
+    Forces YouTube to return Korean titles (lang=ko) so we don't get the
+    auto-translated English titles. When ``korean_only`` is True, drops any
+    video whose title contains no Hangul (e.g. English-only collabs).
+    """
+    if kind == "playlist":
+        url = f"https://www.youtube.com/playlist?list={channel_id}"
+    else:
+        url = f"https://www.youtube.com/channel/{channel_id}/videos"
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+        "playlistend": max_count,
+        "ignoreerrors": True,
+        "extractor_args": {"youtube": {"lang": ["ko"]}},
+        "http_headers": {"Accept-Language": "ko-KR,ko;q=0.9"},
+    }
+    try:
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except DownloadError as e:
+        raise RuntimeError(f"yt-dlp가 채널 영상을 가져오지 못했습니다: {e}") from e
+
+    entries = info.get("entries") or [] if info else []
+    videos: list[FeedVideo] = []
+    for entry in entries:
+        if not entry:
+            continue
+        vid = entry.get("id")
+        if not vid:
+            continue
+        title = entry.get("title") or "(제목 없음)"
+        if korean_only and not _has_hangul(title):
+            continue
+        videos.append(FeedVideo(
+            video_id=vid,
+            title=title,
+            url=entry.get("url") or f"https://www.youtube.com/watch?v={vid}",
+            published=_iso_from_timestamp(entry.get("timestamp")),
+            thumbnail=_pick_thumbnail(entry) or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+        ))
+    return videos
+
+
+def _has_hangul(text: str) -> bool:
+    return any("가" <= ch <= "힯" or "㄰" <= ch <= "㆏" for ch in text)
+
+
+@dataclass
+class ResolvedVideo:
+    video_id: str
+    title: str
+    url: str
+    thumbnail: str | None
+    published: str | None
+    # The channel that uploaded the video — used to attach it to a source row.
+    channel_id: str
+    channel_name: str
+    channel_handle: str | None
+    channel_url: str
+
+
+def resolve_video(input_str: str) -> ResolvedVideo:
+    """Extract enough metadata from a single video URL to attach it to a channel."""
+    s = input_str.strip()
+    video_id = _extract_video_id(s)
+    url = f"https://www.youtube.com/watch?v={video_id}" if video_id else s
+
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "extractor_args": {"youtube": {"lang": ["ko"]}},
+        "http_headers": {"Accept-Language": "ko-KR,ko;q=0.9"},
+    }
+    try:
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False, process=False)
+    except DownloadError as e:
+        raise RuntimeError(f"yt-dlp가 영상 정보를 가져오지 못했습니다: {e}") from e
+
+    if not info:
+        raise RuntimeError(f"영상 정보가 비어 있습니다: {url}")
+
+    vid = info.get("id") or video_id
+    if not vid:
+        raise RuntimeError(f"video_id를 찾지 못했습니다: {input_str!r}")
+
+    chan_id = info.get("channel_id") or ""
+    chan_name = info.get("channel") or info.get("uploader") or chan_id
+    handle = info.get("uploader_id")
+    if handle and not handle.startswith("@"):
+        handle = f"@{handle}"
+    chan_url = info.get("channel_url") or (
+        f"https://www.youtube.com/{handle}" if handle else f"https://www.youtube.com/channel/{chan_id}"
+    )
+
+    upload_date = info.get("upload_date")  # YYYYMMDD
+    published = None
+    if upload_date and len(upload_date) == 8:
+        published = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}T00:00:00+00:00"
+
+    return ResolvedVideo(
+        video_id=vid,
+        title=info.get("title") or "(제목 없음)",
+        url=info.get("webpage_url") or url,
+        thumbnail=info.get("thumbnail") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+        published=published,
+        channel_id=chan_id,
+        channel_name=chan_name,
+        channel_handle=handle,
+        channel_url=chan_url,
+    )
+
+
+def _extract_video_id(s: str) -> str | None:
+    m = re.search(r"(?:v=|youtu\.be/|/shorts/|/embed/)([\w-]{11})", s)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"[\w-]{11}", s):
+        return s
+    return None
+
+
+def looks_like_video(s: str) -> bool:
+    return _extract_video_id(s) is not None and not _looks_like_playlist(s)
+
+
+def looks_like_playlist(s: str) -> bool:
+    return _looks_like_playlist(s)
+
+
+def _iso_from_timestamp(ts) -> str | None:
+    if not ts:
+        return None
+    try:
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat()
+    except (ValueError, TypeError, OSError):
+        return None
+
+
+def _pick_thumbnail(entry: dict) -> str | None:
+    thumbs = entry.get("thumbnails") or []
+    if not thumbs:
+        return entry.get("thumbnail")
+    # Prefer the largest by width.
+    thumbs_sorted = sorted(thumbs, key=lambda t: t.get("width") or 0, reverse=True)
+    return thumbs_sorted[0].get("url") if thumbs_sorted else None
