@@ -8,6 +8,8 @@ We avoid the YouTube Data API entirely:
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -168,12 +170,30 @@ def fetch_recent_videos(
     korean_only: bool = True,
     kind: str = "channel",
 ) -> list[FeedVideo]:
-    """Returns the most recent videos for a channel or playlist using yt-dlp.
+    """Returns the most recent videos for a channel or playlist.
+
+    Tries yt-dlp first; on failure (e.g. PythonAnywhere whitelist proxy
+    blocking some of YouTube's internal endpoints) falls back to HTML
+    scraping which only hits the public youtube.com pages.
 
     Forces YouTube to return Korean titles (lang=ko) so we don't get the
     auto-translated English titles. When ``korean_only`` is True, drops any
     video whose title contains no Hangul (e.g. English-only collabs).
     """
+    backend = os.environ.get("YT_BACKEND", "auto").lower()
+
+    if backend != "scrape":
+        try:
+            return _fetch_via_ytdlp(channel_id, max_count, korean_only, kind)
+        except Exception as e:
+            if backend == "ytdlp" or not _is_network_blocked_error(e):
+                raise
+            # Fall through to scraping
+
+    return _fetch_via_scrape(channel_id, max_count, korean_only, kind)
+
+
+def _fetch_via_ytdlp(channel_id, max_count, korean_only, kind) -> list[FeedVideo]:
     if kind == "playlist":
         url = f"https://www.youtube.com/playlist?list={channel_id}"
     else:
@@ -215,6 +235,153 @@ def fetch_recent_videos(
     return videos
 
 
+def _fetch_via_scrape(channel_id, max_count, korean_only, kind) -> list[FeedVideo]:
+    """HTML scraping fallback. Only hits public youtube.com pages — works
+    through restrictive proxies like PythonAnywhere's free-tier whitelist."""
+    if kind == "playlist":
+        url = f"https://www.youtube.com/playlist?list={channel_id}"
+    else:
+        url = f"https://www.youtube.com/channel/{channel_id}/videos"
+
+    resp = requests.get(
+        url,
+        headers={"User-Agent": USER_AGENT, "Accept-Language": "ko-KR,ko;q=0.9"},
+        timeout=30,
+    )
+    resp.raise_for_status()
+
+    data = _extract_initial_data(resp.text)
+    if not data:
+        return []
+
+    seen: set[str] = set()
+    videos: list[FeedVideo] = []
+    for info in _walk_video_renderers(data, max_count * 2):
+        vid = info["video_id"]
+        if vid in seen:
+            continue
+        seen.add(vid)
+        if korean_only and not _has_hangul(info["title"]):
+            continue
+        videos.append(FeedVideo(**info))
+        if len(videos) >= max_count:
+            break
+    return videos
+
+
+def _is_network_blocked_error(err: Exception) -> bool:
+    msg = str(err).lower()
+    return any(s in msg for s in ("proxy", "tunnel", "403 forbidden", "connection refused"))
+
+
+def _extract_initial_data(html: str) -> dict | None:
+    """Pull the ytInitialData JSON blob embedded in any YouTube page."""
+    patterns = [
+        r"var\s+ytInitialData\s*=\s*(\{.+?\})\s*;\s*</script>",
+        r'window\["ytInitialData"\]\s*=\s*(\{.+?\})\s*;\s*</script>',
+    ]
+    for pat in patterns:
+        m = re.search(pat, html, re.DOTALL)
+        if not m:
+            continue
+        try:
+            return json.loads(m.group(1))
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def _walk_video_renderers(obj, limit: int):
+    """Walk any nested structure and yield video info dicts.
+
+    YouTube's HTML uses two coexisting shapes:
+      - ``videoRenderer`` family (older, on /playlist pages and many surfaces)
+      - ``lockupViewModel`` (newer, on /channel/.../videos as of 2024+)
+    """
+    legacy_keys = {
+        "videoRenderer",
+        "playlistVideoRenderer",
+        "gridVideoRenderer",
+        "compactVideoRenderer",
+    }
+    stack = [obj]
+    yielded = 0
+    while stack and yielded < limit:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if k in legacy_keys and isinstance(v, dict):
+                    info = _legacy_renderer_to_info(v)
+                    if info:
+                        yield info
+                        yielded += 1
+                        if yielded >= limit:
+                            return
+                elif k == "lockupViewModel" and isinstance(v, dict):
+                    info = _lockup_to_info(v)
+                    if info:
+                        yield info
+                        yielded += 1
+                        if yielded >= limit:
+                            return
+                else:
+                    if isinstance(v, (dict, list)):
+                        stack.append(v)
+        elif isinstance(cur, list):
+            for item in reversed(cur):
+                if isinstance(item, (dict, list)):
+                    stack.append(item)
+
+
+def _legacy_renderer_to_info(renderer: dict) -> dict | None:
+    vid = renderer.get("videoId")
+    if not vid:
+        return None
+    title = ""
+    t = renderer.get("title")
+    if isinstance(t, dict):
+        if "runs" in t:
+            title = "".join(r.get("text", "") for r in t["runs"] if isinstance(r, dict))
+        elif "simpleText" in t:
+            title = t["simpleText"]
+    thumbs = (renderer.get("thumbnail") or {}).get("thumbnails") or []
+    thumbnail = thumbs[-1].get("url") if thumbs else None
+    return _video_info(vid, title, thumbnail)
+
+
+def _lockup_to_info(lockup: dict) -> dict | None:
+    if lockup.get("contentType") and lockup.get("contentType") != "LOCKUP_CONTENT_TYPE_VIDEO":
+        return None
+    vid = lockup.get("contentId")
+    if not vid or len(vid) != 11:
+        return None
+    title = ""
+    metadata_view = (
+        (lockup.get("metadata") or {}).get("lockupMetadataViewModel")
+        or (lockup.get("metadata") or {}).get("videoMetadataViewModel")
+        or {}
+    )
+    title_obj = metadata_view.get("title") or {}
+    if isinstance(title_obj, dict):
+        title = title_obj.get("content") or ""
+    sources = (
+        ((lockup.get("contentImage") or {}).get("thumbnailViewModel") or {}).get("image", {}).get("sources")
+        or []
+    )
+    thumbnail = sources[-1].get("url") if sources else None
+    return _video_info(vid, title, thumbnail)
+
+
+def _video_info(vid: str, title: str, thumbnail: str | None) -> dict:
+    return {
+        "video_id": vid,
+        "title": title or "(제목 없음)",
+        "url": f"https://www.youtube.com/watch?v={vid}",
+        "published": None,
+        "thumbnail": thumbnail or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+    }
+
+
 def _has_hangul(text: str) -> bool:
     return any("가" <= ch <= "힯" or "㄰" <= ch <= "㆏" for ch in text)
 
@@ -234,7 +401,24 @@ class ResolvedVideo:
 
 
 def resolve_video(input_str: str) -> ResolvedVideo:
-    """Extract enough metadata from a single video URL to attach it to a channel."""
+    """Extract enough metadata from a single video URL to attach it to a channel.
+
+    Tries yt-dlp first; falls back to YouTube's oEmbed endpoint + channel page
+    scraping if the network blocks yt-dlp's internal API hits.
+    """
+    backend = os.environ.get("YT_BACKEND", "auto").lower()
+
+    if backend != "scrape":
+        try:
+            return _resolve_video_via_ytdlp(input_str)
+        except Exception as e:
+            if backend == "ytdlp" or not _is_network_blocked_error(e):
+                raise
+
+    return _resolve_video_via_oembed(input_str)
+
+
+def _resolve_video_via_ytdlp(input_str: str) -> ResolvedVideo:
     s = input_str.strip()
     video_id = _extract_video_id(s)
     url = f"https://www.youtube.com/watch?v={video_id}" if video_id else s
@@ -282,6 +466,48 @@ def resolve_video(input_str: str) -> ResolvedVideo:
         channel_id=chan_id,
         channel_name=chan_name,
         channel_handle=handle,
+        channel_url=chan_url,
+    )
+
+
+def _resolve_video_via_oembed(input_str: str) -> ResolvedVideo:
+    """Fallback that only hits youtube.com (whitelisted on PythonAnywhere)."""
+    video_id = _extract_video_id(input_str.strip())
+    if not video_id:
+        raise RuntimeError(f"video_id를 찾지 못했습니다: {input_str!r}")
+
+    canonical = f"https://www.youtube.com/watch?v={video_id}"
+    oembed = f"https://www.youtube.com/oembed?url={canonical}&format=json"
+
+    resp = requests.get(
+        oembed,
+        headers={"User-Agent": USER_AGENT, "Accept-Language": "ko-KR,ko;q=0.9"},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+
+    title = data.get("title") or "(제목 없음)"
+    author_url = data.get("author_url") or ""
+    thumbnail = data.get("thumbnail_url") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+
+    if author_url:
+        chan = _fetch_channel_meta(author_url)
+        chan_id, chan_name, chan_handle, chan_url = chan.channel_id, chan.name, chan.handle, chan.url
+    else:
+        chan_id = chan_name = ""
+        chan_handle = None
+        chan_url = canonical
+
+    return ResolvedVideo(
+        video_id=video_id,
+        title=title,
+        url=canonical,
+        thumbnail=thumbnail,
+        published=None,
+        channel_id=chan_id,
+        channel_name=chan_name,
+        channel_handle=chan_handle,
         channel_url=chan_url,
     )
 
