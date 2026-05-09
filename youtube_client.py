@@ -65,6 +65,10 @@ def resolve_channel(input_str: str) -> ResolvedChannel:
     """Accepts a channel URL, @handle, UC channel id, playlist URL, or PL playlist id."""
     s = input_str.strip()
 
+    api_key = os.environ.get("YOUTUBE_API_KEY")
+    if api_key:
+        return _resolve_channel_via_api(s, api_key)
+
     if _looks_like_playlist(s):
         return _resolve_playlist(s)
 
@@ -172,14 +176,20 @@ def fetch_recent_videos(
 ) -> list[FeedVideo]:
     """Returns the most recent videos for a channel or playlist.
 
-    Tries yt-dlp first; on failure (e.g. PythonAnywhere whitelist proxy
-    blocking some of YouTube's internal endpoints) falls back to HTML
-    scraping which only hits the public youtube.com pages.
+    Backend priority:
+      1. YouTube Data API v3 (if YOUTUBE_API_KEY env var set) — only hits
+         googleapis.com, works through PythonAnywhere's free-tier whitelist.
+      2. yt-dlp (richest data, but uses many YouTube subdomains).
+      3. HTML scraping fallback (only hits youtube.com directly).
 
     Forces YouTube to return Korean titles (lang=ko) so we don't get the
     auto-translated English titles. When ``korean_only`` is True, drops any
     video whose title contains no Hangul (e.g. English-only collabs).
     """
+    api_key = os.environ.get("YOUTUBE_API_KEY")
+    if api_key:
+        return _fetch_via_api(channel_id, kind, max_count, korean_only, api_key)
+
     backend = os.environ.get("YT_BACKEND", "auto").lower()
 
     if backend != "scrape":
@@ -188,7 +198,6 @@ def fetch_recent_videos(
         except Exception as e:
             if backend == "ytdlp" or not _is_network_blocked_error(e):
                 raise
-            # Fall through to scraping
 
     return _fetch_via_scrape(channel_id, max_count, korean_only, kind)
 
@@ -403,9 +412,13 @@ class ResolvedVideo:
 def resolve_video(input_str: str) -> ResolvedVideo:
     """Extract enough metadata from a single video URL to attach it to a channel.
 
-    Tries yt-dlp first; falls back to YouTube's oEmbed endpoint + channel page
-    scraping if the network blocks yt-dlp's internal API hits.
+    Same backend priority as ``fetch_recent_videos``: YouTube Data API → yt-dlp
+    → oEmbed scraping fallback.
     """
+    api_key = os.environ.get("YOUTUBE_API_KEY")
+    if api_key:
+        return _resolve_video_via_api(input_str, api_key)
+
     backend = os.environ.get("YT_BACKEND", "auto").lower()
 
     if backend != "scrape":
@@ -527,6 +540,197 @@ def looks_like_video(s: str) -> bool:
 
 def looks_like_playlist(s: str) -> bool:
     return _looks_like_playlist(s)
+
+
+# ---- YouTube Data API v3 backend (googleapis.com) ---------------------------
+# Used when YOUTUBE_API_KEY is set — required on hosts whose proxies whitelist
+# googleapis.com but not youtube.com (PythonAnywhere free tier).
+
+_API_BASE = "https://www.googleapis.com/youtube/v3"
+
+
+def _api_get(endpoint: str, params: dict, api_key: str) -> dict:
+    p = dict(params)
+    p["key"] = api_key
+    resp = requests.get(f"{_API_BASE}/{endpoint}", params=p, timeout=30)
+    if resp.status_code != 200:
+        raise RuntimeError(
+            f"YouTube Data API {endpoint} 오류 {resp.status_code}: {resp.text[:300]}"
+        )
+    return resp.json()
+
+
+def _resolve_channel_via_api(input_str: str, api_key: str) -> ResolvedChannel:
+    s = input_str.strip()
+
+    if _looks_like_playlist(s):
+        pid = _extract_playlist_id(s)
+        data = _api_get("playlists", {"id": pid, "part": "snippet"}, api_key)
+        items = data.get("items") or []
+        if not items:
+            raise RuntimeError(f"재생목록을 찾을 수 없습니다: {pid}")
+        snip = items[0]["snippet"]
+        return ResolvedChannel(
+            channel_id=pid,
+            name=snip.get("title") or pid,
+            handle=None,
+            url=f"https://www.youtube.com/playlist?list={pid}",
+            kind="playlist",
+        )
+
+    channel_id, handle = _parse_channel_ref(s)
+
+    params: dict
+    if channel_id:
+        params = {"id": channel_id, "part": "snippet"}
+    elif handle:
+        params = {"forHandle": handle, "part": "snippet"}
+    else:
+        raise ValueError(f"채널 식별자를 찾지 못했습니다: {input_str!r}")
+
+    data = _api_get("channels", params, api_key)
+    items = data.get("items") or []
+    if not items:
+        raise RuntimeError(f"채널을 찾을 수 없습니다: {input_str!r}")
+
+    item = items[0]
+    snip = item["snippet"]
+    cid = item["id"]
+    custom = snip.get("customUrl")
+    if custom and not custom.startswith("@"):
+        custom = f"@{custom}"
+    return ResolvedChannel(
+        channel_id=cid,
+        name=snip.get("title") or cid,
+        handle=custom,
+        url=f"https://www.youtube.com/{custom}" if custom else f"https://www.youtube.com/channel/{cid}",
+        kind="channel",
+    )
+
+
+def _parse_channel_ref(s: str) -> tuple[str | None, str | None]:
+    """Returns (channel_id, handle) — exactly one of them is non-None."""
+    if re.fullmatch(r"UC[\w-]{20,24}", s):
+        return s, None
+    if s.startswith("@"):
+        return None, s
+    parsed = urlparse(s if "://" in s else f"https://{s}")
+    path = parsed.path or ""
+    m = re.match(r"/channel/(UC[\w-]{20,24})", path)
+    if m:
+        return m.group(1), None
+    m = re.match(r"/(@[\w._-]+)", path)
+    if m:
+        return None, m.group(1)
+    raise ValueError(f"Cannot parse channel input: {s!r}")
+
+
+def _fetch_via_api(
+    channel_id: str,
+    kind: str,
+    max_count: int,
+    korean_only: bool,
+    api_key: str,
+) -> list[FeedVideo]:
+    if kind == "playlist":
+        playlist_id = channel_id
+    else:
+        if not channel_id.startswith("UC"):
+            raise ValueError(f"Channel id must start with UC: {channel_id}")
+        # Each YouTube channel's "uploads" auto-playlist id is UC… → UU…
+        playlist_id = "UU" + channel_id[2:]
+
+    videos: list[FeedVideo] = []
+    page_token: str | None = None
+    while len(videos) < max_count:
+        params = {
+            "playlistId": playlist_id,
+            "part": "snippet",
+            "maxResults": min(50, max_count - len(videos)),
+        }
+        if page_token:
+            params["pageToken"] = page_token
+        data = _api_get("playlistItems", params, api_key)
+
+        for item in data.get("items", []):
+            snip = item.get("snippet", {})
+            rid = snip.get("resourceId", {}) or {}
+            vid = rid.get("videoId")
+            if not vid:
+                continue
+            title = snip.get("title") or "(제목 없음)"
+            if korean_only and not _has_hangul(title):
+                continue
+            thumbs = snip.get("thumbnails", {}) or {}
+            thumb_url = (
+                (thumbs.get("maxres") or thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {})
+                .get("url")
+            )
+            videos.append(FeedVideo(
+                video_id=vid,
+                title=title,
+                url=f"https://www.youtube.com/watch?v={vid}",
+                published=snip.get("publishedAt"),
+                thumbnail=thumb_url or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            ))
+            if len(videos) >= max_count:
+                break
+
+        page_token = data.get("nextPageToken")
+        if not page_token:
+            break
+    return videos
+
+
+def _resolve_video_via_api(input_str: str, api_key: str) -> ResolvedVideo:
+    video_id = _extract_video_id(input_str.strip())
+    if not video_id:
+        raise RuntimeError(f"video_id를 찾지 못했습니다: {input_str!r}")
+
+    data = _api_get("videos", {"id": video_id, "part": "snippet"}, api_key)
+    items = data.get("items") or []
+    if not items:
+        raise RuntimeError(f"영상을 찾을 수 없습니다: {video_id}")
+
+    snip = items[0]["snippet"]
+    chan_id = snip.get("channelId") or ""
+
+    chan_name = snip.get("channelTitle") or chan_id
+    handle = None
+    chan_url = f"https://www.youtube.com/channel/{chan_id}" if chan_id else ""
+
+    if chan_id:
+        try:
+            chan_data = _api_get("channels", {"id": chan_id, "part": "snippet"}, api_key)
+            chan_items = chan_data.get("items") or []
+            if chan_items:
+                csnip = chan_items[0]["snippet"]
+                handle = csnip.get("customUrl")
+                if handle and not handle.startswith("@"):
+                    handle = f"@{handle}"
+                chan_name = csnip.get("title") or chan_name
+                if handle:
+                    chan_url = f"https://www.youtube.com/{handle}"
+        except Exception:
+            pass
+
+    thumbs = snip.get("thumbnails", {}) or {}
+    thumbnail = (
+        (thumbs.get("maxres") or thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {})
+        .get("url")
+    )
+
+    return ResolvedVideo(
+        video_id=video_id,
+        title=snip.get("title") or "(제목 없음)",
+        url=f"https://www.youtube.com/watch?v={video_id}",
+        thumbnail=thumbnail or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+        published=snip.get("publishedAt"),
+        channel_id=chan_id,
+        channel_name=chan_name,
+        channel_handle=handle,
+        channel_url=chan_url,
+    )
 
 
 def _iso_from_timestamp(ts) -> str | None:

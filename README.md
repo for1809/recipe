@@ -179,12 +179,26 @@ pip install -r requirements.txt
 ```bash
 mkdir -p ~/recipe/data
 cat > ~/recipe/.env <<'EOF'
-GEMINI_API_KEY=발급받은_키
+GEMINI_API_KEY=발급받은_Gemini_키
 GEMINI_MODEL=gemini-2.5-flash
 FLASK_SECRET_KEY=아무거나_랜덤
 DB_PATH=/home/<username>/recipe/data/recipes.db
+
+# PA 무료 티어는 youtube.com이 화이트리스트 밖이라
+# YouTube Data API를 통해 googleapis.com으로 우회 필수
+YOUTUBE_API_KEY=발급받은_YouTube_키
 EOF
 ```
+
+#### YouTube Data API 키 발급 (PA 배포 시 필수)
+
+1. [Google Cloud Console](https://console.cloud.google.com/apis/credentials) 접속
+2. 프로젝트 선택 (Gemini용 프로젝트와 같아도 OK)
+3. "사용자 인증 정보 만들기" → "API 키"
+4. 생성된 키를 `YOUTUBE_API_KEY`로 사용
+5. [YouTube Data API v3 활성화](https://console.cloud.google.com/apis/library/youtube.googleapis.com) — "사용 설정" 클릭
+
+비용: 무료 (일 10,000 unit. 영상 1개 정보 조회 = 1 unit. 충분히 여유로움).
 
 ### 5. 웹앱 등록
 
